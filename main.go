@@ -1,8 +1,6 @@
 package main
 
 /*
-#cgo CFLAGS: -I/usr/include/sherpa-onnx
-#cgo LDFLAGS: -L/usr/lib -lsherpa-onnx-c-api -lonnxruntime
 #include <stdlib.h>
 #include <string.h>
 #include "sherpa-onnx/c-api/c-api.h"
@@ -26,62 +24,32 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-// 配置：支持环境变量，默认值留空让用户必须设置
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-var (
-	// 模型路径（必须设置 VT_MODEL_PATH 和 VT_TOKENS_PATH）
-	modelPath  = getEnv("VT_MODEL_PATH", "")
-	tokensPath = getEnv("VT_TOKENS_PATH", "")
-
-	// 监听地址
-	listenAddr = getEnv("VT_LISTEN", "/tmp/vt_asr.sock")
-
-	// PID 文件
-	pidFile = getEnv("VT_PID_FILE", "/tmp/vt_asr.pid")
-
-	// 内存限制 (MB)
-	maxMemoryMB = func() int {
-		v := getEnv("VT_MAX_MEMORY_MB", "1536")
-		n, _ := strconv.Atoi(v)
-		if n <= 0 {
-			return 1536
-		}
-		return n
-	}()
-
-	// 每 N 次请求重建 recognizer（防内存泄漏）
-	rebuildEvery = func() int {
-		v := getEnv("VT_REBUILD_EVERY", "500")
-		n, _ := strconv.Atoi(v)
-		if n <= 0 {
-			return 500
-		}
-		return n
-	}()
+const (
+	modelPath     = "/home/rootzzh/wss/Devao-check/voice-input/models/sense-voice/model.int8.onnx"
+	tokensPath    = "/home/rootzzh/wss/Devao-check/voice-input/models/sense-voice/tokens.txt"
+	listenAddr    = "/tmp/vt_asr.sock"
+	pidFile       = "/tmp/vt_asr.pid"
+	maxMemoryMB   = 1536
+	exitAfter     = 200
+	requestTimeout = 30 * time.Second
 )
 
 var (
-	recognizer *C.SherpaOnnxOfflineRecognizer
-	logger     *log.Logger
-	logFile    *os.File
-	reqCount   int64
-	mu         sync.Mutex
+	recognizer  *C.SherpaOnnxOfflineRecognizer
+	logger      *log.Logger
+	logFile     *os.File
+	reqCounter  int64
+	mu          sync.Mutex
 )
 
 func initLog() {
-	logPath := getEnv("VT_LOG", "/tmp/vt_asr_server.log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile("/tmp/vt_asr_server.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		log.Fatalf("open log: %v", err)
 	}
@@ -160,8 +128,7 @@ func watchdog() {
 					kb, _ := strconv.Atoi(fields[1])
 					mb := kb / 1024
 					if mb > maxMemoryMB {
-						dbg(fmt.Sprintf("watchdog: 内存 %dMB 超限 %dMB，退出", mb, maxMemoryMB))
-						cleanup()
+						dbg(fmt.Sprintf("watchdog: 内存 %dMB 超限 %dMB，退出重启", mb, maxMemoryMB))
 						os.Exit(1)
 					}
 				}
@@ -207,50 +174,6 @@ func loadModel() {
 	}
 
 	dbg(fmt.Sprintf("模型加载完成 %.1fs backend=sense-voice", time.Since(t0).Seconds()))
-}
-
-func rebuildModel() {
-	mu.Lock()
-	defer mu.Unlock()
-
-	t0 := time.Now()
-	dbg("watchdog: 重建 recognizer 防内存泄漏")
-
-	C.SherpaOnnxDestroyOfflineRecognizer(recognizer)
-	recognizer = nil
-
-	cModel := C.CString(modelPath)
-	cTokens := C.CString(tokensPath)
-	cLang := C.CString("auto")
-
-	var config C.SherpaOnnxOfflineRecognizerConfig
-	C.zero_config(&config)
-
-	config.feat_config.sample_rate = 16000
-	config.feat_config.feature_dim = 80
-
-	config.model_config.sense_voice.model = cModel
-	config.model_config.sense_voice.language = cLang
-	config.model_config.sense_voice.use_itn = 1
-	config.model_config.tokens = cTokens
-	config.model_config.num_threads = 4
-	config.model_config.provider = C.CString("cpu")
-	config.decoding_method = C.CString("greedy_search")
-
-	recognizer = C.SherpaOnnxCreateOfflineRecognizer(&config)
-
-	C.free(unsafe.Pointer(cModel))
-	C.free(unsafe.Pointer(cTokens))
-	C.free(unsafe.Pointer(cLang))
-	C.free(unsafe.Pointer(config.model_config.provider))
-	C.free(unsafe.Pointer(config.decoding_method))
-
-	if recognizer == nil {
-		log.Fatalf("重建 recognizer 失败")
-	}
-
-	reqCount = 0
-	dbg(fmt.Sprintf("重建完成 %.1fs", time.Since(t0).Seconds()))
 }
 
 func readWavFloat32(path string) ([]float32, error) {
@@ -353,15 +276,9 @@ func recognize(wavPath string) (string, error) {
 	}
 	C.SherpaOnnxDestroyOfflineStream(stream)
 
-	reqCount++
-	needRebuild := reqCount >= int64(rebuildEvery)
-
 	mu.Unlock()
 
-	if needRebuild {
-		rebuildModel()
-	}
-
+	atomic.AddInt64(&reqCounter, 1)
 	return strings.TrimSpace(text), nil
 }
 
@@ -391,29 +308,36 @@ func handleConn(conn net.Conn) {
 
 	t0 := time.Now()
 	text, err := recognize(wavPath)
+	elapsed := time.Since(t0)
+
 	if err != nil {
 		dbg("识别异常:", err)
 		return
 	}
 
-	dbg(fmt.Sprintf("识别 %s -> %.2fs: %s", filepath.Base(wavPath), time.Since(t0).Seconds(), text))
+	dbg(fmt.Sprintf("识别 %s -> %.2fs: %s", filepath.Base(wavPath), elapsed.Seconds(), text))
 
 	_, err = conn.Write([]byte(text))
 	if err != nil {
 		dbg("发送失败:", err)
 	}
-}
 
-func main() {
-	// 检查必需的环境变量
-	if modelPath == "" || tokensPath == "" {
-		fmt.Fprintln(os.Stderr, "错误: 必须设置 VT_MODEL_PATH 和 VT_TOKENS_PATH 环境变量")
-		fmt.Fprintln(os.Stderr, "示例:")
-		fmt.Fprintln(os.Stderr, "  export VT_MODEL_PATH=/path/to/model.int8.onnx")
-		fmt.Fprintln(os.Stderr, "  export VT_TOKENS_PATH=/path/to/tokens.txt")
+	// 请求耗时过长 → 进程可能卡死，强制重启
+	if elapsed > requestTimeout {
+		dbg(fmt.Sprintf("请求超时 %.0fs，强制退出重启", elapsed.Seconds()))
 		os.Exit(1)
 	}
 
+	// 每 exitAfter 次请求干净退出 → systemd 重启
+	counter := atomic.LoadInt64(&reqCounter)
+	if counter >= exitAfter {
+		dbg(fmt.Sprintf("请求达 %d 次，干净退出重启", exitAfter))
+		cleanup()
+		os.Exit(0)
+	}
+}
+
+func main() {
 	initLog()
 
 	killOldInstance()
