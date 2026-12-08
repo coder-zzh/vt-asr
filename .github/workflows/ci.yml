@@ -17,13 +17,42 @@ jobs:
       with:
         go-version: '1.23'
 
-    - name: Format check
+    - name: gofmt
       run: |
-        if [ -n "$(gofmt -l main.go)" ]; then
-          echo "代码未格式化，运行: gofmt -w main.go"
-          gofmt -l main.go
+        out=$(gofmt -l main.go)
+        if [ -n "$out" ]; then
+          echo "未格式化: $out，运行 gofmt -w main.go"
           exit 1
         fi
 
-    - name: Syntax check
-      run: CGO_ENABLED=0 go build -o /dev/null . || true
+    - name: hotwords.txt 格式检查
+      run: |
+        awk '
+          /^[[:space:]]*$/ { next }
+          /^[[:space:]]*#/ { next }
+          index($0, "=>") == 0 && index($0, "\t") == 0 {
+            printf "第 %d 行缺少 => 分隔符: %s\n", NR, $0
+            bad = 1
+          }
+          END { exit bad ? 1 : 0 }
+        ' hotwords.txt
+
+    - name: 安装 sherpa-onnx
+      run: |
+        python3 -m pip install --quiet sherpa-onnx
+        echo "SHERPA_ONNX_DIR=$(python3 -c 'import sherpa_onnx,os;print(os.path.dirname(sherpa_onnx.__file__))')" >> "$GITHUB_ENV"
+
+    - name: build
+      run: make build
+
+    - name: 版本
+      run: ./vt-asr-server --version
+
+    - name: 热词纠错
+      run: |
+        out=$(./vt-asr-server --fix-text "它属一个giub的云南仓库")
+        echo "$out"
+        case "$out" in
+          *GitHub*) ;;
+          *) echo "纠错未生效"; exit 1 ;;
+        esac

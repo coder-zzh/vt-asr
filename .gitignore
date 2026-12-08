@@ -1,5 +1,6 @@
-# 二进制文件
+# 编译产物
 vt-asr-server
+vt-asr-server.new
 *.test
 
 # 日志
@@ -24,6 +25,9 @@ Thumbs.db
 # Go
 vendor/
 
-# 模型文件（太大，不提交）
+# 模型文件（太大，不提交；用 setup.sh 下载）
 models/
-voice-input/
+
+# 本地调试音频
+*.wav
+!testdata/*.wav
