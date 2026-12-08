@@ -2,18 +2,39 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] - 2026-12-08
+
+### 性能
+- 2 分钟音频识别从 12.4s 降到 8.7s，30 秒音频从 1.39s 降到 1.1s，短音频 0.18s。
+- 推理线程默认 4 → 2，与 `CPUQuota=200%` 对齐，减少线程争抢。
+- 每 N 次请求重建 recognizer（默认 500）改为干净退出由 systemd 拉起，默认 1000 次，模型重载次数下降 20 倍。
+
+### 稳定性
+- 单次请求超时 30s → 120s，2 分钟音频不再被误杀。
+- 读请求超时只关闭连接，不再退出整个进程；空闲客户端不再造成服务中断。
+- 新增 RSS watchdog（默认 1536MB），且只在没有请求进行中时检查，避免长请求被中途杀掉。
+- 日志文件打不开时回退到标准错误，不再启动失败。
+
+### 新增
+- 热词纠错：`hotwords.txt` + `SIGHUP` 热加载，支持词边界与中文整词规则。
+- `--fix-text` 命令行模式，不起服务就能验证纠错规则。
+- `--version` / `--help`。
+- 全部配置改为环境变量，模型、tokens、热词默认路径改为相对路径，仓库可直接克隆后运行。
+- `VT_LOG`、`VT_LOG_TEXT`：日志路径与识别文本落盘开关。
+
+### 变更
+- 模块路径改为 `github.com/coder-zzh/vt-asr`。
+- `test.sh` 去掉硬编码路径，支持 `VT_TEST_WAV`，并增加热词自检。
+- README 补充协议、配置、热词、性能、隐私与限制说明。
+
 ## [0.1.0] - 2026-09-09
 
 ### 新增
-- Go 实现的 ASR server
-- SenseVoice 模型支持
-- Unix socket 通信
-- PID 锁防止重复实例
-- 内存 watchdog（1.5GB 限制）
-- 每 500 次请求重建 recognizer
-- systemd 服务集成
-- 双语 README（中文 + 英文）
+- Go 实现的 ASR server，CGo 调 sherpa-onnx + SenseVoice。
+- Unix socket 通信，请求为 wav 绝对路径，响应为识别文本。
+- PID 锁防止重复实例。
+- 内存 watchdog（1.5GB 上限）。
+- systemd 服务集成。
 
 ### 性能
-- 内存优化 58%（382MB vs Python 版 928MB）
-- 识别速度 0.1-0.3s/请求
+- 内存相对 Python 版下降约 58%（382MB vs 928MB）。

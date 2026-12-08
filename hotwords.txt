@@ -1,0 +1,74 @@
+# 术语纠错表：识别结果里的错写 -> 正确写法
+#
+# 格式：错写 => 正确写法
+# 匹配不区分大小写；英文规则自动加词边界（"cf" 不会命中 "cfd"）。
+# 一条规则只生效一次，替换出来的文本不会再次被其它规则改写。
+# 改完不用重启：kill -HUP <pid> 重新加载。
+#
+# 规则来自真实识别日志，按实际错法一条条加，不要凭想象堆。
+
+# --- 常见工具名 ---
+giub => GitHub
+githu => GitHub
+git hub => GitHub
+git up => GitHub
+get up => GitHub
+get hub => GitHub
+github => GitHub
+
+cloopencode => opencode
+open code => opencode
+open cord => opencode
+open code s => opencode
+opencode => opencode
+
+claud code => Claude Code
+claude code => Claude Code
+cloud code => Claude Code
+clode code => Claude Code
+克劳德 code => Claude Code
+克劳德扣的 => Claude Code
+克劳德 => Claude
+claudecode => Claude Code
+
+anti gravity => Antigravity
+antigravity => Antigravity
+
+cloud flare => Cloudflare
+cloudflare => Cloudflare
+# 口语里常直接说 CF
+cf => Cloudflare
+
+# --- 通用技术词 ---
+mcp => MCP
+llm => LLM
+api => API
+sdk => SDK
+gpu => GPU
+cpu => CPU
+json => JSON
+yaml => YAML
+http => HTTP
+https => HTTPS
+url => URL
+sql => SQL
+ssh => SSH
+docker => Docker
+linux => Linux
+systemd => systemd
+pipewire => PipeWire
+sherpa onnx => sherpa-onnx
+sherpa-onnx => sherpa-onnx
+sense voice => SenseVoice
+sensevoice => SenseVoice
+whisper => Whisper
+onnx => ONNX
+cgo => CGo
+go 语言 => Go
+golang => Go
+
+# --- 中文同音错字（只在整词上改，避免伤到正常词）---
+数以纠错 => 术语纠错
+云南仓库 => 远端仓库
+距依练 => 依赖
+搜过字 => softmax

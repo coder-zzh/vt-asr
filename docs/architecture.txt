@@ -1,66 +1,83 @@
 vt-asr Architecture
 ====================
 
-Data Flow:
-----------
-
-  Microphone (Headset/Internal)
-        │
-        ▼
-  PipeWire (AEC Echo Cancellation)
-        │
-        ▼
-  WAV File (16kHz, 16bit, mono)
-        │
-        ▼
-  Unix Socket (/tmp/vt_asr.sock)
-        │
-        ▼
-  Go ASR Server (CGo + sherpa-onnx)
-        │
-        ▼
-  Text Output
-        │
-        ▼
-  Clipboard (xdotool paste)
-
-
-Components:
------------
-
-1. Audio Capture
-   - PipeWire captures microphone audio
-   - WebRTC AEC eliminates echo
-   - Output: WAV file
-
-2. Go ASR Server
-   - Listens on Unix socket
-   - Receives WAV file path
-   - Loads SenseVoice model via CGo
-   - Returns recognized text
-
-3. Client Integration
-   - Send WAV path via Unix socket
-   - Receive text response
-   - Paste to clipboard
-   - Type via xdotool
-
-
-Protocol:
+Data Flow
 ---------
 
-Client -> Server: WAV file path (string)
-Server -> Client: Recognized text (string)
+  Microphone
+      |
+      v
+  client (capture + resample to 16k mono PCM)
+      |
+      v
+  WAV file on local disk
+      |
+      v
+  Unix socket /tmp/vt_asr.sock
+      |
+      v
+  vt-asr-server (Go + CGo + sherpa-onnx + SenseVoice)
+      |
+      v
+  text (+ hotword correction)
+      |
+      v
+  client pastes / types the text
 
-Example:
-  $ echo "/path/to/audio.wav" | nc -U /tmp/vt_asr.sock
-  开饭时间早上9点至下午5点。
+
+Protocol
+--------
+
+One request per connection:
+
+  client -> server :  "<absolute path to wav>\n"
+  server -> client :  "<utf-8 text>"
+  server closes the connection
+
+No framing, no length prefix, no acknowledgement. The client must send
+an absolute path; relative paths are rejected and logged.
+
+If the client connects and sends nothing within VT_READ_TIMEOUT (10s),
+the server closes that connection only. The process keeps running.
+
+If recognition exceeds VT_REQUEST_TIMEOUT (120s) the server exits and
+lets systemd restart it, because the underlying decode call cannot be
+cancelled from Go.
 
 
-Memory Management:
+Concurrency
+-----------
+
+- Accept loop: one goroutine per connection.
+- Recognition is serialized by a mutex; sherpa-onnx offline recognizer
+  is not safe for concurrent decode on the same instance.
+- Timeout is enforced with select on a result channel, not by killing
+  the goroutine.
+
+
+Memory Management
+-----------------
+
+- PID file prevents two instances sharing one socket.
+- watchdog checks RSS every 30s. Above VT_MAX_MEMORY_MB (default 1536)
+  it exits so systemd can restart with a clean heap. It skips the check
+  while a request is in flight, so a long 2-minute decode is never
+  killed mid-way.
+- After VT_EXIT_AFTER requests (default 1000) the process exits cleanly.
+  This bounds onnxruntime allocator drift without paying a 1s model
+  reload every few hundred requests.
+- Measured: ~370MB RSS idle, ~1.1GB peak while decoding a 2-minute wav.
+
+
+Hotword Correction
 ------------------
 
-- PID lock prevents duplicate instances
-- Watchdog monitors memory (1.5GB limit)
-- Recognizer rebuild every 500 requests
-- Prevents onnxruntime memory accumulation
+hotwords.txt holds "wrong => right" rules. On startup and on SIGHUP the
+file is parsed into a single alternation regex (longest rule first) plus
+a lowercase lookup map. One pass over the text replaces matches; text
+produced by a replacement is never re-scanned. ASCII-only rules get \b
+on both sides so "cf" does not match inside "cfd".
+
+This is output correction, not acoustic biasing: it fixes tokens the
+model already mis-decoded, it cannot recover audio the model never heard
+correctly.
